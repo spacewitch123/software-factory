@@ -1,0 +1,4 @@
+__pycache__/
+/factory/jobs/
+/.worktrees/
+.DS_Store
