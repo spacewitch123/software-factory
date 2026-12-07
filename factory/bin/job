@@ -14,8 +14,9 @@ Usage:
   job setup-labels               create the factory's labels in the tracker
   job advance <job> <stage>      move a job to <stage>, or refuse
   job merge <job>                APPROVE → sync with the base branch, gate, merge the PR
-  job feedback <job>             needs-human → build, with your feedback (stdin) as feedback-<k>.md
-  job reject <job>               needs-info or needs-human → rejected, with your reason (stdin) as rejection.md
+  job feedback <job>             needs-human or ready-to-merge → build, with your feedback (stdin) as feedback-<k>.md
+  job reject <job>               a waiting job → rejected, with your reason (stdin) as rejection.md
+  job retry <job>                a rejected job → back in the queue as a new job; its files move to jobs/.retired/
   job agents <job> <json>        record the routed agent set (called by factory/bin/route)
   job sync <job>                 refresh reviews, gate and cost from the job's files
   job summary [<job>...]         table of jobs: issue, stage, PR, cost, time
@@ -52,14 +53,23 @@ TRANSITIONS = {
     "gate": {"review", "build", "needs-human"},
     "review": {"approve", "build", "needs-human"},
     "approve": {"merging", "needs-human"},
-    "merging": {"needs-human"},
+    "merging": {"needs-human", "ready-to-merge"},
     "needs-human": {"build", "rejected"},
+    "ready-to-merge": {"build", "rejected"},
 }
 TERMINAL = {"merged", "rejected"}
 # Any unfinished job can move to merged once its PR is merged on GitHub,
 # whether the factory merged it or a person did mid-round.
-WAITING = {"needs-info", "needs-human"}
+# needs-human: something is wrong and a person decides. ready-to-merge: the
+# approver passed it and a person only has to merge (auto_merge is off).
+WAITING = {"needs-info", "needs-human", "ready-to-merge"}
 CONCURRENCY = CONFIG["concurrency"]
+MAX_COST = CONFIG.get("max_cost_usd")  # per job, API-equivalent; None turns the cap off
+WAIT_LABEL = {
+    "needs-info": LABELS["needs_info"],
+    "needs-human": LABELS["needs_human"],
+    "ready-to-merge": LABELS.get("ready_to_merge", "factory:ready-to-merge"),
+}
 TRACKER = tracker(CONFIG)
 
 
@@ -130,6 +140,23 @@ def save(job):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(job, indent=2) + "\n")
     tmp.replace(path)
+
+
+def once(job, key, effect):
+    """Run a side effect that mustn't repeat (a comment) once per job.
+
+    A transition that fails halfway is run again from the top. The key is
+    written to job.json as soon as the effect happens, so the retry skips it.
+    """
+    done = job.setdefault("done", [])
+    if key in done:
+        return
+    effect()
+    done.append(key)
+    path = job_dir(job["id"]) / "job.json"
+    on_disk = json.loads(path.read_text())
+    on_disk["done"] = done
+    save(on_disk)
 
 
 def all_jobs():
@@ -301,20 +328,31 @@ def cost_usd(job):
     prices = CONFIG["prices_usd_per_mtok"]
     total = 0.0
     for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
-        with path.open() as f:
-            first = f.readline()
-            if not first or needle not in prompt_text(first):
-                continue
-            usage_by_message = {}
-            for line in f:
-                entry = json.loads(line)
-                msg = entry.get("message")
-                if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
-                    usage_by_message[msg["id"]] = (msg["model"], msg["usage"])
+        # Agents still running append to their transcripts while this reads
+        # them, so a line can be half-written: skip what doesn't parse.
+        usage_by_message = {}
+        try:
+            with path.open() as f:
+                try:
+                    ours = needle in prompt_text(f.readline())
+                except (ValueError, KeyError, TypeError):
+                    ours = False
+                if not ours:
+                    continue
+                for line in f:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    msg = entry.get("message") if isinstance(entry, dict) else None
+                    if entry.get("type") == "assistant" and isinstance(msg, dict) and msg.get("usage"):
+                        usage_by_message[msg.get("id")] = (msg.get("model"), msg["usage"])
+        except OSError:
+            continue
         for model, u in usage_by_message.values():
             tokens = (u.get("input_tokens", 0) + u.get("output_tokens", 0)
                       + u.get("cache_creation_input_tokens", 0) + u.get("cache_read_input_tokens", 0))
-            if tokens == 0:
+            if tokens == 0 or not model:
                 continue
             p = price_for(model, prices)
             if p is None:
@@ -349,7 +387,8 @@ def sync(job):
         rd = round_dir(job)
         gate = header(rd / "checks.md").get("GATE") if (rd / "checks.md").exists() else None
         job["gate"] = gate
-        if job["agents"] and job["stage"] in {"review", "approve", "merging", "merged", "needs-human"}:
+        if job["agents"] and job["stage"] in {"review", "approve", "merging", "merged", "needs-human",
+                                              "ready-to-merge"}:
             job["reviews"] = {}
             for r in reviewers(job):
                 line = first_line(rd / f"review-{r}.md")
@@ -395,30 +434,66 @@ def next_round(job):
     job["reviews"] = {}
 
 
+def cost_limit(job):
+    return job.get("cost_limit", MAX_COST)
+
+
+def over_budget(job):
+    limit = cost_limit(job)
+    return limit is not None and job["cost_usd"] >= limit
+
+
+def ensure_worktree(job):
+    """The job's worktree on its branch, whether or not an earlier try got partway."""
+    worktree = Path(job["worktree"])
+    if (worktree / ".git").exists():
+        return
+    run(["git", "fetch", "origin", BASE])
+    worktree.parent.mkdir(parents=True, exist_ok=True)
+    run(["git", "worktree", "prune"])
+    exists = run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{job['branch']}"], check=False)
+    if exists.returncode == 0:
+        run(["git", "worktree", "add", str(worktree), job["branch"]])
+    else:
+        run(["git", "worktree", "add", "-b", job["branch"], str(worktree), f"origin/{BASE}"])
+
+
 def advance(job, stage):
     old = job["stage"]
     require(stage in TRANSITIONS.get(old, set()) or (stage == "merged" and old not in TERMINAL),
             f"{job['id']}: {old} → {stage} is not a legal transition")
+    # The cost cap stops a job before it starts more paid work: another build
+    # round or a round of reviews. Work already done still goes to the approver.
+    capped = over_budget(job) and old in {"gate", "review"}
+    require(not (capped and stage in {"build", "review"}),
+            f"{job['id']}: cost ${job['cost_usd']:.2f} reached the cap of ${cost_limit(job) or 0:.2f} "
+            f"(max_cost_usd): run `factory/bin/job advance {job['id']} needs-human`")
     d = job_dir(job["id"])
     decision = header(d / "intake.md").get("DECISION") if (d / "intake.md").exists() else None
     intake_body = lambda: "\n".join((d / "intake.md").read_text().split("\n\n", 1)[1:]).strip()
 
     if stage == "merged":
         require(job["pr"] and pr_state(job) == "MERGED", "the PR isn't merged")
-        if old == "needs-human":
-            label("issue", job["issue"], remove=[LABELS["needs_human"]])
+        if old in WAIT_LABEL:
+            label("issue", job["issue"], remove=[WAIT_LABEL[old]])
         if not TRACKER.closes_issue_on_merge:
             TRACKER.close(issue_key(job))
 
     elif stage == "rejected" and old in WAITING:
         require((d / "rejection.md").exists(), "use `job reject` to reject a waiting job")
         reason = (d / "rejection.md").read_text().split("\n", 1)[1].strip()
-        comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}")
-        waiting = LABELS["needs_info"] if old == "needs-info" else LABELS["needs_human"]
-        label("issue", job["issue"], remove=[LABELS["queue"], waiting])
+        once(job, "rejected", lambda: comment("issue", job["issue"], f"### Factory: rejected\n\n{reason}"))
+        label("issue", job["issue"], remove=[LABELS["queue"], WAIT_LABEL[old]])
         if job["pr"]:
-            gh("pr", "close", str(job["pr"]))
+            if pr_state(job) == "OPEN":
+                gh("pr", "close", str(job["pr"]))
             run(["git", "push", "origin", "--delete", job["branch"]], check=False)
+
+    elif capped and stage == "needs-human":
+        escalate(job, f"The job has cost ${job['cost_usd']:.2f} (API-equivalent), over its cap of "
+                      f"${cost_limit(job):.2f} (`max_cost_usd` in factory/config.json), so the factory "
+                      f"stopped before starting more work. Give feedback to continue with a fresh "
+                      f"budget, merge the PR as it is, or reject the job.")
 
     elif old == "intake":
         want = {"needs-info": "NEEDS-INFO", "rejected": "REJECT", "spec": "ACCEPT"}[stage]
@@ -428,15 +503,14 @@ def advance(job, stage):
             require(job["agents"], "route the job first: factory/bin/route " + job["id"])
             i = job["intake"]
             title += f" (risk {i['risk']}, surfaces: {', '.join(i['surfaces']) or 'none'})"
-        comment("issue", job["issue"], f"{title}\n\n{intake_body()}")
+        if stage == "spec":
+            ensure_worktree(job)  # before the comment: this is the step that can fail
+        asked = len(list(d.glob("intake-*.md")))
+        once(job, f"intake-{asked}", lambda: comment("issue", job["issue"], f"{title}\n\n{intake_body()}"))
         if stage == "needs-info":
             label("issue", job["issue"], add=[LABELS["needs_info"]])
         elif stage == "rejected":
             label("issue", job["issue"], remove=[LABELS["queue"]])
-        else:
-            run(["git", "fetch", "origin", BASE])
-            Path(job["worktree"]).parent.mkdir(parents=True, exist_ok=True)
-            run(["git", "worktree", "add", "-b", job["branch"], job["worktree"], f"origin/{BASE}"])
 
     elif old == "needs-info":
         require_slot(job["id"])
@@ -512,18 +586,19 @@ def advance(job, stage):
         line = first_line(d / "decision.md")
         require(line == want, f"decision.md starts with {line!r}, not {want}")
 
-    elif old == "needs-human":
-        feedback = sorted(d.glob("feedback-*.md"))
-        require(feedback and feedback[-1].stat().st_mtime > (d / "decision.md").stat().st_mtime,
+    elif old in {"needs-human", "ready-to-merge"}:
+        feedback = sorted(d.glob("feedback-*.md"), key=lambda p: p.stat().st_mtime)
+        require(feedback and feedback[-1].stat().st_mtime >= (d / "decision.md").stat().st_mtime,
                 "use `job feedback` to send a job back to the builder")
+        label("issue", job["issue"], remove=[WAIT_LABEL[old]])
         job["round_limit"] = job["round"] + CONFIG["max_rounds"]
+        if MAX_COST is not None:
+            job["cost_limit"] = round(job["cost_usd"] + MAX_COST, 2)
         next_round(job)
-        label("issue", job["issue"], remove=[LABELS["needs_human"]])
 
-    if stage == "needs-human":
-        decision_text = (d / "decision.md").read_text()
-        rest = decision_text.split(chr(10), 1)[1].strip()
-        if old == "merging" and first_line(d / "decision.md") == "APPROVE":
+    if stage in {"needs-human", "ready-to-merge"}:
+        rest = "\n".join((d / "decision.md").read_text().split("\n", 1)[1:]).strip()
+        if stage == "ready-to-merge":
             body = (f"### Factory: approved, ready for you to merge\n\n"
                     f"Automatic merging is off, so a person merges. The branch is synced with "
                     f"`{BASE}` and passed the checks again.\n\n{rest}")
@@ -532,10 +607,10 @@ def advance(job, stage):
         if job["pr"]:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
-            comment("pr", job["pr"], body)
+            once(job, f"{stage}-{job['round']}", lambda: comment("pr", job["pr"], body))
         else:
-            comment("issue", job["issue"], body)
-        label("issue", job["issue"], add=[LABELS["needs_human"]])
+            once(job, f"{stage}-{job['round']}", lambda: comment("issue", job["issue"], body))
+        label("issue", job["issue"], add=[WAIT_LABEL[stage]])
 
     if stage in TERMINAL and Path(job["worktree"]).exists():
         run(["git", "worktree", "remove", "--force", job["worktree"]])
@@ -570,7 +645,8 @@ def cmd_create(key):
     if not issue.get("in_scope", True):
         die(f"issue {issue['ref']} belongs to another {TRACKER.name} team or project than this repo's")
     JOBS.mkdir(parents=True, exist_ok=True)
-    numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.name[:3].isdigit()]
+    retired = list((JOBS / ".retired").iterdir()) if (JOBS / ".retired").exists() else []
+    numbers = [int(p.name.split("-")[0]) for p in [*JOBS.iterdir(), *retired] if p.name[:3].isdigit()]
     job_id = f"{max(numbers, default=0) + 1:03d}-{slugify(issue['title'])}"
     job_dir(job_id).mkdir()
     job = {
@@ -580,7 +656,7 @@ def cmd_create(key):
         "pr": None, "pr_url": None,
         "branch": f"factory/{job_id}",
         "worktree": str(REPO / ".worktrees" / job_id),
-        "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"],
+        "stage": "intake", "round": 0, "round_limit": CONFIG["max_rounds"], "cost_limit": MAX_COST,
         "intake": None, "agents": None, "gate": None, "reviews": {},
         "cost_usd": 0.0, "started": now(), "ended": None,
     }
@@ -611,10 +687,12 @@ def cmd_queue():
             else:
                 other_rows.append(("wait", n, j["id"], j["stage"], "waiting for the author"))
         elif j["stage"] == "needs-human":
-            other_rows.append(("wait", n, j["id"], j["stage"], f"merge PR #{j['pr']}, or give feedback"
-                               if j["pr"] else "give feedback"))
+            other_rows.append(("wait", n, j["id"], j["stage"], f"needs a decision: see PR #{j['pr']}, then "
+                               "give feedback, merge or reject" if j["pr"] else "needs a decision: give feedback"))
+        elif j["stage"] == "ready-to-merge":
+            other_rows.append(("wait", n, j["id"], j["stage"], f"approved: merge PR #{j['pr']}, or give feedback"))
         elif j["stage"] == "rejected":
-            other_rows.append(("skip", n, j["id"], j["stage"], f"rejected; delete factory/jobs/{j['id']} to retry"))
+            other_rows.append(("skip", n, j["id"], j["stage"], f"rejected; `factory/bin/job retry {j['id']}` to retry"))
         elif j["stage"] == "merged":
             other_rows.append(("skip", n, j["id"], j["stage"], "merged"))
         else:
@@ -665,7 +743,7 @@ def cmd_merge(job):
         if not CONFIG.get("auto_merge", False):
             # A person merges: hand over the synced, gated PR. advance() marks
             # it ready, posts the approval on it and labels the issue.
-            save(advance(sync(job), "needs-human"))
+            save(advance(sync(job), "ready-to-merge"))
             print(f"{job['id']}: approved; PR #{job['pr']} waits for a person to merge it (auto_merge is off)")
             return
         if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
@@ -680,8 +758,8 @@ def cmd_merge(job):
 
 
 def cmd_feedback(job, text):
-    if job["stage"] != "needs-human":
-        die(f"{job['id']} is in {job['stage']}, not needs-human")
+    if job["stage"] not in {"needs-human", "ready-to-merge"}:
+        die(f"{job['id']} is in {job['stage']}, not needs-human or ready-to-merge")
     if not text.strip():
         die("no feedback on stdin")
     d = job_dir(job["id"])
@@ -693,12 +771,31 @@ def cmd_feedback(job, text):
 
 def cmd_reject(job, text):
     if job["stage"] not in WAITING:
-        die(f"{job['id']} is in {job['stage']}, not needs-info or needs-human")
+        die(f"{job['id']} is in {job['stage']}, not {', '.join(sorted(WAITING))}")
     if not text.strip():
         die("no reason on stdin")
     (job_dir(job["id"]) / "rejection.md").write_text(f"REJECTED\n\nBy @{operator()} while the job was {job['stage']}.\n\n{text.strip()}\n")
     save(advance(sync(job), "rejected"))
     print(f"{job['id']}: rejected")
+
+
+def cmd_retry(job):
+    """Put a rejected job's issue back in the queue. Its files are kept aside."""
+    if job["stage"] != "rejected":
+        die(f"{job['id']} is in {job['stage']}, not rejected")
+    issue = fetch_issue(issue_key(job))
+    if not issue["open"]:
+        die(f"issue {issue['ref']} is closed: reopen it first")
+    label("issue", job["issue"], add=[LABELS["queue"]])
+    retired = JOBS / ".retired"
+    retired.mkdir(exist_ok=True)
+    target = retired / job["id"]
+    k = 1
+    while target.exists():
+        k += 1
+        target = retired / f"{job['id']}.{k}"
+    job_dir(job["id"]).rename(target)
+    print(f"{job['id']}: moved to {target.relative_to(REPO)}; {issue['ref']} is back in the queue")
 
 
 def cmd_agents(job, spec):
@@ -767,6 +864,8 @@ def main(argv):
             cmd_feedback(resolve(args[0]), sys.stdin.read())
         elif cmd == "reject" and len(args) == 1:
             cmd_reject(resolve(args[0]), sys.stdin.read())
+        elif cmd == "retry" and len(args) == 1:
+            cmd_retry(resolve(args[0]))
         elif cmd == "agents" and len(args) == 2:
             cmd_agents(sync(resolve(args[0])), args[1])
         elif cmd == "sync" and len(args) == 1:

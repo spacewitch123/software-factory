@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""A stand-in for the GitHub CLI, for the tests.
+
+It keeps issues, pull requests and labels in the JSON file named by
+FAKE_GH_STATE and answers the `gh` calls the factory scripts make. A command
+prefix listed in the state's "fail" list (e.g. "issue edit") fails once.
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+STATE = Path(os.environ["FAKE_GH_STATE"])
+
+
+def opt(args, name, default=None):
+    return args[args.index(name) + 1] if name in args else default
+
+
+def main(argv):
+    state = json.loads(STATE.read_text())
+    state.setdefault("calls", []).append(argv)
+    prefix = " ".join(argv[:2])
+    if prefix in state.get("fail", []):
+        state["fail"].remove(prefix)
+        STATE.write_text(json.dumps(state, indent=1))
+        print(f"fake gh: {prefix} failed on purpose", file=sys.stderr)
+        return 1
+    out = run(state, argv)
+    STATE.write_text(json.dumps(state, indent=1))
+    if out is not None:
+        print(out if isinstance(out, str) else json.dumps(out))
+    return 0
+
+
+def run(state, argv):
+    kind, verb, rest = argv[0], argv[1], argv[2:]
+    issues, prs = state["issues"], state["prs"]
+    if kind == "api" and verb == "user":
+        return state["login"]
+    if kind == "label" and verb == "create":
+        state.setdefault("labels", [])
+        if rest[0] not in state["labels"]:
+            state["labels"].append(rest[0])
+        return None
+    if kind == "issue":
+        if verb == "list":
+            want = opt(rest, "--label")
+            return [{"number": i["number"], "title": i["title"]} for i in issues.values()
+                    if i["state"] == "OPEN" and want in i["labels"]]
+        if verb == "create":
+            number = max([int(n) for n in issues] + [int(n) for n in prs] + [0]) + 1
+            issues[str(number)] = {
+                "number": number, "title": opt(rest, "--title"), "body": opt(rest, "--body"),
+                "author": {"login": state["login"]}, "labels": [opt(rest, "--label")], "state": "OPEN",
+                "url": f"https://github.test/o/r/issues/{number}", "comments": []}
+            return issues[str(number)]["url"]
+        issue = issues[rest[0]]
+        if verb == "view":
+            return {**issue, "labels": [{"name": n} for n in issue["labels"]]}
+        if verb == "comment":
+            issue["comments"].append({"author": {"login": state["login"]}, "body": opt(rest, "--body"),
+                                      "createdAt": f"2026-01-01T00:00:{len(issue['comments']):02d}Z"})
+            return None
+        if verb == "edit":
+            for name in (opt(rest, "--add-label") or "").split(","):
+                if name and name not in issue["labels"]:
+                    issue["labels"].append(name)
+            for name in (opt(rest, "--remove-label") or "").split(","):
+                if name in issue["labels"]:
+                    issue["labels"].remove(name)
+            return None
+    if kind == "pr":
+        if verb == "list":
+            head = opt(rest, "--head")
+            return [{"number": p["number"], "url": p["url"]} for p in prs.values()
+                    if p["head"] == head and p["state"] == "OPEN"]
+        pr = prs[rest[0]]
+        if verb == "view":
+            return {"state": pr["state"], "isDraft": pr["isDraft"]}
+        if verb == "comment":
+            pr["comments"].append(opt(rest, "--body"))
+        elif verb == "ready":
+            pr["isDraft"] = False
+        elif verb == "merge":
+            pr["state"] = "MERGED"
+        elif verb == "close":
+            pr["state"] = "CLOSED"
+        else:
+            raise SystemExit(f"fake gh: unknown command {argv}")
+        return None
+    raise SystemExit(f"fake gh: unknown command {argv}")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

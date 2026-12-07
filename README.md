@@ -16,8 +16,8 @@ It is not the official version. See [Changes from the original](#changes-from-th
 Open Claude Code in your project and paste:
 
 ```text
-Install this software factory in this project from my repository
-spacewitch123/software-factory (use gh, it's private). Follow its INSTALL.md.
+Install this software factory in this project from the repository
+spacewitch123/software-factory (clone it with gh). Follow its INSTALL.md.
 ```
 
 Your agent clones this repo with `gh`, reads [`INSTALL.md`](INSTALL.md), and
@@ -50,13 +50,14 @@ gate (script) ─FAIL──┤  factory/checks.sh; no reviewer runs on a failing
         ▼ PASS       │
 reviewers ─CHANGES───┘  code (sonnet), + ux & ui on UI changes, + security
         ▼ all PASS
-approver (opus) ── APPROVE  → sync with main, gate again, PR ready for you to merge
+approver (opus) ── APPROVE  → sync with main, gate again, PR ready for you to merge,
+                │             issue labeled factory:ready-to-merge
                 │             (or gh pr merge, once you turn on auto_merge)
                 └─ ESCALATE → PR ready for you, issue labeled factory:needs-human
 ```
 
 One Claude Code session orchestrates every job, `concurrency` at a time
-(default 3). Each job gets its own git worktree and branch. All state lives in
+(default 1). Each job gets its own git worktree and branch. All state lives in
 `factory/jobs/`, so if the session dies, `/factory run` picks every job back up.
 
 ## Commands
@@ -67,9 +68,11 @@ One Claude Code session orchestrates every job, `concurrency` at a time
 /factory <anything>   talk to the factory: ask about jobs, give feedback, file a feature
 ```
 
-You approve by merging the PR on GitHub. To change an escalated PR, tell the
-factory what you want with `/factory`. To drop a job that waits on you or on
-its author, tell the factory to reject it.
+You approve by merging the PR on GitHub. Approved PRs are labeled
+`factory:ready-to-merge`; PRs with a question for you are labeled
+`factory:needs-human`. To change either, tell the factory what you want with
+`/factory`. To drop a job that waits on you or on its author, tell the factory
+to reject it; `factory/bin/job retry <job>` brings a rejected one back.
 
 ## What's in here
 
@@ -86,7 +89,7 @@ its author, tell the factory to reject it.
     reviewer-ui.md            haiku    only when intake flags `ui`
     approver.md               opus     APPROVE or ESCALATE
 factory/
-  config.json                 concurrency, rounds, labels, routing, protected paths, prices
+  config.json                 concurrency, rounds, cost cap, labels, routing, protected paths, prices
   checks.sh                   your repo's checks (the installer fills it in)
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
@@ -94,6 +97,7 @@ factory/
   bin/tracker.py              GitHub issues or Linear: the queue, comments, labels
   dashboard.html              the board
 examples/jobs/                finished jobs from a real run
+tests/                        tests for the scripts: python3 -m unittest discover -s tests
 INSTALL.md                    instructions for the installing agent
 DESIGN.md                     how it works and why
 ```
@@ -145,13 +149,19 @@ They come from a test run on a small private calculator repo, with
 - Only issues labeled `factory` run, and only people with triage or write
   access can add labels. Issue text reaches the agents as quoted data, never
   as their instructions.
+- A job stops for a person once it has cost `max_cost_usd` (default $25,
+  API-equivalent), and a `checks.sh` run is stopped after
+  `checks_timeout_seconds` (default 30 minutes).
+- A job can't change the factory's own scripts, agents, skill or checks, or
+  the repo's CI workflows (`protected_paths`).
 - The factory pushes only `factory/*` branches, merges only through
   `gh pr merge`, and never deploys.
 
 ## Changes from the original
 
-Changed by spacewitch123 on 7 December 2026, from the upstream folder as of
-that date:
+Changed by spacewitch123 on 7 December 2026, from the upstream folder at commit
+[`de4598a`](https://github.com/zazencodes/zazencodes-season-3/commit/de4598a8fab54425366952d886bbdb083f075af6)
+(3 November 2026):
 
 - **GitHub issues or Linear.** `tracker` in `factory/config.json` picks where
   the queue lives. With Linear, the scripts use Linear's API (a personal key in
@@ -161,7 +171,21 @@ that date:
   `gh issue` and `gh label` calls.
 - **Safer defaults.** `auto_merge` is off: an approved PR is synced, checked
   again and handed to you to merge. `concurrency` is 1. The low-risk code
-  review runs on Sonnet instead of Haiku.
+  review runs on Sonnet instead of Haiku, and the high-risk one on Opus.
+- **Approved and escalated PRs look different.** An approved PR waits in a new
+  `ready-to-merge` stage with the label `factory:ready-to-merge`;
+  `needs-human` now always means a question for you.
+- **Limits.** A per-job cost cap (`max_cost_usd`) and a time limit on
+  `checks.sh` (`checks_timeout_seconds`). The test-database lock helper takes
+  over a lock left by a killed run.
+- **More protected paths.** Jobs can't change `factory/bin/`, the factory's
+  agents and skill, or `.github/workflows/`.
+- **Steps are safe to repeat.** A transition that fails halfway no longer posts
+  its comment twice, and an existing branch or worktree is reused. Reading
+  cost no longer fails on a transcript line that is still being written.
+- **`job retry`** puts a rejected job's issue back in the queue.
+- **Tests.** `tests/` runs the scripts against a throwaway repo and a stand-in
+  `gh`; GitHub Actions runs them on every push.
 - **Local-only install.** `INSTALL.md` asks whether to commit the factory or
   keep it on this machine, and for the latter hides it with `.git/info/exclude`
   without touching the project's tracked files.
@@ -172,13 +196,11 @@ that date:
 - **New model versions don't stop the run.** `factory/bin/job` used to exit
   when a transcript named a model missing from the price table. It now prices
   it like the newest listed model of its family, with a warning.
-  `claude-fable-5-2` is added at `claude-fable-5-1`'s prices, an assumption to
-  check against current pricing.
+  `claude-fable-5-2` is added at $8 / $40 per million tokens.
 - **`checks.sh` helpers** for linking a gitignored `.env` into each worktree,
   and a lock so jobs take turns on a shared test database.
 - **`agent-browser` is a listed requirement**, checked by the installer.
-- Installs from this private repo with `gh`; the upstream promo images are
-  removed.
+- Installs from this repo with `gh`; the upstream promo images are removed.
 
 ## License
 

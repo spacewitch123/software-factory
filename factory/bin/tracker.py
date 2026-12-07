@@ -116,7 +116,9 @@ class GitHub:
     def setup_labels(self):
         specs = [(self.labels["queue"], "5319E7", "Build this with the software factory"),
                  (self.labels["needs_info"], "FBCA04", "The factory asked the author a question"),
-                 (self.labels["needs_human"], "D93F0B", "The factory needs a human decision on the PR")]
+                 (self.labels["needs_human"], "D93F0B", "The factory needs a human decision on the PR"),
+                 (self.labels.get("ready_to_merge", "factory:ready-to-merge"), "0E8A16",
+                  "The factory approved the PR: merge it")]
         for name, color, desc in specs:
             self._gh("label", "create", name, "--color", color, "--description", desc, "--force")
             print(f"label {name}")
@@ -313,7 +315,9 @@ class Linear:
     def setup_labels(self):
         specs = [(self.labels["queue"], "#5319E7", "Build this with the software factory"),
                  (self.labels["needs_info"], "#FBCA04", "The factory asked the author a question"),
-                 (self.labels["needs_human"], "#D93F0B", "The factory needs a human decision on the PR")]
+                 (self.labels["needs_human"], "#D93F0B", "The factory needs a human decision on the PR"),
+                 (self.labels.get("ready_to_merge", "factory:ready-to-merge"), "#0E8A16",
+                  "The factory approved the PR: merge it")]
         team_id = self.team_info()["id"]
         for name, color, desc in specs:
             if self._label_id(name, create=True):

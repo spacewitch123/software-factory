@@ -37,11 +37,12 @@ builder            → commits; first round pushes + opens draft PR "Closes #<n>
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers (max rounds)
 approver (opus)    → APPROVE: sync origin/main, gate, gh pr merge
+                     (with auto_merge off: ready-to-merge, label factory:ready-to-merge)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
 `stage` in `job.json` is one of `intake`, `needs-info`, `spec`, `build`,
-`gate`, `review`, `approve`, `merging`, `needs-human`, `merged`, `rejected`.
+`gate`, `review`, `approve`, `merging`, `needs-human`, `ready-to-merge`, `merged`, `rejected`.
 The legal moves are in `TRANSITIONS` at the top of `factory/bin/job`.
 
 ## Decisions
@@ -87,7 +88,10 @@ reviewer is spawned, and again after syncing with `main` before the merge.
 A failing build goes straight back to the builder with the log. The gate runs
 the main checkout's copy of `checks.sh`, so a branch can't edit the checks it
 is judged by. It fails any branch that modifies or deletes a file under
-`protected_paths`: the factory's own checks and config. Tests aren't
+`protected_paths`: the factory's own checks, config, scripts, agents and
+skill, and the repo's CI workflows, so a job can't rewrite its own reviewers.
+A run of `checks.sh` longer than `checks_timeout_seconds` is stopped and counts
+as a failure, so a hanging test can't hold the factory. Tests aren't
 protected, since features have to update them; the code reviewer fails any
 test that was weakened, skipped or special-cased to pass. The
 builder also has a `SubagentStop` hook that runs the checks before it finishes,
@@ -104,7 +108,9 @@ gated again, because another job may have merged since it was tested.
 
 **You approve by merging.** With `auto_merge` off (the default), every PR waits
 for a person: an approved one arrives synced with `main`, checked again and
-marked ready, with the approver's reasons on it. With `auto_merge` on, the
+marked ready, with the approver's reasons on it. Its job is `ready-to-merge`
+and its issue is labeled `factory:ready-to-merge`, so what only needs a click
+never looks like what needs a decision. With `auto_merge` on, the
 approver merges what it would merge itself. Either way it escalates the rest
 with a specific question. An escalated PR is ready for
 review and its issue is labeled `factory:needs-human`. Merge it to approve, or
@@ -138,6 +144,9 @@ break this.
   prompt. Intake, which reads it first, has no shell.
 - Agents push only `factory/*` branches. Only `factory/bin/job merge` merges,
   through `gh pr merge`. The factory never deploys.
+- At most `max_cost_usd` (API-equivalent) per job: past it the factory stops
+  before another build round or review round and hands the job to a human.
+  Feedback grants a fresh budget.
 - One PR per issue; at most `max_rounds` build rounds per job before a human
   is asked.
 

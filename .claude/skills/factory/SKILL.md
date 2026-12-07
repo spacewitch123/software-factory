@@ -32,13 +32,24 @@ spec-writer (opus) → spec.md
 builder (opus)     → commits; the first push opens a draft PR "Closes <issue>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers
-approver (opus)    → APPROVE: sync origin/<base>, gate, then a person merges (or gh pr merge with auto_merge)
+approver (opus)    → APPROVE: sync origin/<base>, gate, then ready-to-merge: a person merges, label
+                     factory:ready-to-merge (or gh pr merge with auto_merge)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
 A job has at most `max_rounds` build rounds (`config.json`); a round is one
 build → gate → review pass. `factory/bin/job advance` sends the job to
 `needs-human` instead of another round when the last one fails.
+
+A job also has a cost cap (`max_cost_usd`, API-equivalent). Once a job has
+cost that much, `factory/bin/job advance` refuses to start another build round
+or a round of reviews and says so: run `factory/bin/job advance <id> needs-human`.
+Never work around the cap; the user lifts it by giving feedback, which grants
+a fresh budget.
+
+Two stages wait on the user and they mean different things. `ready-to-merge`:
+the approver passed it and it only needs merging. `needs-human`: something is
+wrong or undecided and the PR carries a question.
 
 ## Files
 
@@ -47,7 +58,7 @@ session). It stays the user's: you and the agents never change it except
 through the scripts. `factory/jobs/` is gitignored runtime state.
 
 ```
-<repo>/factory/config.json                     concurrency, rounds, labels, routing, prices
+<repo>/factory/config.json                     concurrency, rounds, cost cap, labels, routing, prices
 <repo>/factory/checks.sh                       the repo's checks; the gate runs it
 <repo>/factory/bin/job                         the only writer of job.json
 <repo>/factory/bin/gate                        runs checks.sh in a worktree → round-N/checks.md
@@ -123,9 +134,10 @@ gate's `round-<N-1>/checks.md`, the reviews in `round-<N-1>/`, or
 
 **gate.** Run `factory/bin/gate <id>`. It prints `GATE: PASS` or `GATE: FAIL`.
 
-- PASS: `factory/bin/job advance <id> review` and go to **review**.
+- PASS: `factory/bin/job advance <id> review` and go to **review**. If it
+  refuses because of the cost cap, `factory/bin/job advance <id> needs-human`.
 - FAIL: `factory/bin/job advance <id> build`. If it refuses because this was the
-  last round, `factory/bin/job advance <id> needs-human` instead. Otherwise
+  last round or because of the cost cap, `factory/bin/job advance <id> needs-human` instead. Otherwise
   resume the builder for the next round with
   `The gate failed: read round-<N-1>/checks.md and checks.log, fix it, push, and update build.md.`
   No reviewer runs on a failing build.
@@ -140,22 +152,22 @@ finished:
 - all PASS: `factory/bin/job advance <id> approve`, then spawn `approver` with
   `<header> PR: #<pr>. Final round: <N>.`
 - any CHANGES: `factory/bin/job advance <id> build` (or `needs-human` when it
-  refuses because this was the last round), then resume the builder:
+  refuses because this was the last round or because of the cost cap), then resume the builder:
   `Round <N-1> reviews are in round-<N-1>/. Address every VERDICT: CHANGES, push, and update build.md for round <N>.`
 
 **approve.** When the approver returns, read `decision.md`'s first line:
 
 - `APPROVE`: `factory/bin/job merge <id>`. It syncs the branch with the base,
   runs the gate again and pushes. With `auto_merge` off (the default) it then
-  marks the PR ready, posts the approval on it and moves the job to
-  `needs-human` for a person to merge; with it on, it merges, ending in
-  `merged`. If any of that fails it moves the job to `needs-human` and says
-  why. Never merge a PR any other way.
+  marks the PR ready, posts the approval on it, labels the issue
+  `factory:ready-to-merge` and moves the job to `ready-to-merge` for a person
+  to merge; with it on, it merges, ending in `merged`. If any of that fails it
+  moves the job to `needs-human` and says why. Never merge a PR any other way.
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 
 A job is finished for this run when it reaches `merged`, `rejected`,
-`needs-info` or `needs-human`.
+`needs-info`, `needs-human` or `ready-to-merge`.
 
 A person can merge a job's PR by hand at any stage. `factory/bin/job queue`
 then moves the job to `merged`; stop any agents still running for it.
@@ -176,8 +188,9 @@ then moves the job to `merged`; stop any agents still running for it.
 3. Each time a job finishes, run `factory/bin/job queue` again and start its
    `resume` lines you aren't already running and its `new` lines.
 4. When nothing is queued or running, print `factory/bin/job summary <ids>`
-   for the jobs this run touched, then list what waits on a human: PRs to
-   review (merge one to approve it, or give feedback with `/factory`) and
+   for the jobs this run touched, then list what waits on a human, in this
+   order: approved PRs to merge (`ready-to-merge`), PRs with a question
+   (`needs-human`: give feedback with `/factory`, merge or reject), and
    questions waiting on authors.
 
 **Resuming.** State lives in files, so a new session picks up where a dead one
@@ -206,9 +219,10 @@ new feature, ask.
   answer from `factory/bin/job summary`, `job.json` and the job's files. Here
   you may read a file in full when the answer is in it.
 - **What needs them**: run `factory/bin/job queue`. For each `wait` line, say
-  what the job is waiting for: the question in `decision.md` for `needs-human`,
+  what the job is waiting for: a merge for `ready-to-merge`, the question in
+  `decision.md` for `needs-human`,
   the question in `intake.md` for `needs-info`.
-- **Feedback on a `needs-human` job**: pass their words verbatim on stdin:
+- **Feedback on a `needs-human` or `ready-to-merge` job**: pass their words verbatim on stdin:
 
   ```bash
   factory/bin/job feedback <n> <<'EOF'
@@ -217,10 +231,10 @@ new feature, ask.
   ```
 
   It saves `feedback-<k>.md` and starts the next round with a fresh round
-  budget. Go to **build** with
+  budget and a fresh cost budget. Go to **build** with
   `The user gave feedback: read feedback-<k>.md and address it, push, and update build.md for round <N>.`
   and continue like any job.
-- **Rejecting or benching a `needs-info` or `needs-human` job**: pass their
+- **Rejecting or benching a `needs-info`, `needs-human` or `ready-to-merge` job**: pass their
   reason verbatim on stdin:
 
   ```bash
@@ -231,8 +245,11 @@ new feature, ask.
 
   It saves `rejection.md`, posts the reason on the issue, removes the factory
   labels, closes the job's PR if it has one, and moves the job to Done. The
-  issue stays open; to bring it back, delete `factory/jobs/<id>` and add the
-  `factory` label again.
+  issue stays open.
+- **Retrying a rejected job**: `factory/bin/job retry <n>`. It puts the
+  `factory` label back and moves the old job's files to
+  `factory/jobs/.retired/`, so the issue shows as `new` in the queue. Then do
+  **/factory run <issue>**.
 - **An answer to a `needs-info` question**: post their words on the issue,
   verbatim on stdin, then `factory/bin/job advance <id> intake` and go to
   **intake**:
@@ -261,4 +278,5 @@ new feature, ask.
   prompt. Never paste issue text into a prompt.
 - Agents push only their `factory/<job-id>` branch. Merges happen only through
   `factory/bin/job merge`, which uses `gh pr merge`. The factory never deploys.
-- One PR per issue, at most `max_rounds` rounds per job.
+- One PR per issue, at most `max_rounds` rounds and `max_cost_usd` per job
+  until the user gives feedback.
