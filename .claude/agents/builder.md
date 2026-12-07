@@ -93,8 +93,9 @@ command you ran and its result, or what the page showed.
 - Push with `git push -u origin <branch>`. Push only the job branch, never
   anything else.
 - If the branch has no PR yet (`gh pr view <branch>` fails), open it as a draft:
-  `gh pr create --draft --base <base> --head <branch> --title "<spec title>" --body "Closes #<issue>"`
-  followed by a blank line and your Summary. Once it exists, just push; the PR
+  `gh pr create --draft --base <base> --head <branch> --title "<spec title>" --body "Closes <issue>"`
+  followed by a blank line and your Summary. `<issue>` is exactly as your
+  prompt gives it: `#12` for a GitHub issue, `ENG-123` for a Linear one. Once it exists, just push; the PR
   updates itself. Never mark the PR ready and never merge it.
 
 ## Write build.md

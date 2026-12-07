@@ -1,7 +1,7 @@
 # Software Factory for Claude Code
 
-A software factory that works through your GitHub issues. Label an issue
-`factory`, run `/factory run`, and agents decide whether it's worth building,
+A software factory that works through your GitHub or Linear issues. Label an
+issue `factory`, run `/factory run`, and agents decide whether it's worth building,
 write a spec, build it, test it with your own checks, review it, and open a
 pull request that closes the issue. The approver merges what it's sure of and
 hands you the rest.
@@ -90,6 +90,7 @@ factory/
   bin/job                     the only writer of job.json; refuses illegal moves; merges
   bin/gate                    runs checks.sh in a job's worktree → round-N/checks.md
   bin/route                   risk + surfaces → the job's reviewers and models
+  bin/tracker.py              GitHub issues or Linear: the queue, comments, labels
   dashboard.html              the board
 examples/jobs/                finished jobs from a real run
 INSTALL.md                    instructions for the installing agent
@@ -149,6 +150,12 @@ They come from a test run on a small private calculator repo, with
 Changed by spacewitch123 on 7 December 2026, from the upstream folder as of
 that date:
 
+- **GitHub issues or Linear.** `tracker` in `factory/config.json` picks where
+  the queue lives. With Linear, the scripts use Linear's API (a personal key in
+  `LINEAR_API_KEY`), the PR says `Closes ENG-123`, and the factory moves the
+  issue to Done when the PR merges. Code and PRs stay on GitHub. New
+  `job file`, `job comment` and `job setup-labels` commands replace the direct
+  `gh issue` and `gh label` calls.
 - **Local-only install.** `INSTALL.md` asks whether to commit the factory or
   keep it on this machine, and for the latter hides it with `.git/info/exclude`
   without touching the project's tracked files.

@@ -126,8 +126,10 @@ break this.
 
 ## Guardrails
 
-- Only issues labeled `factory` run. Labels need triage or write access, so the
-  label is the trust boundary.
+- Only issues labeled `factory` run. On GitHub, labels need triage or write
+  access, so the label is the trust boundary. On Linear, any workspace member
+  can label an issue, so the boundary is the workspace. The issue source is
+  `factory/bin/tracker.py`, chosen by `tracker` in `config.json`.
 - Issue text reaches agents as quoted data in `issue.md`, with comments only
   from the issue's author and the factory's operator. It is never part of a
   prompt. Intake, which reads it first, has no shell.

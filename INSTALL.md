@@ -14,9 +14,14 @@ gh repo clone spacewitch123/software-factory "$SRC" -- --depth 1
 
 If the user pointed you at a local folder instead, use that as `$SRC`.
 
-Ask the user one question before you start: **commit it to the project, or
-keep it on this machine only?** Shared repos often shouldn't carry it. The
-answer changes steps 2 and 4 (see "Local-only install").
+Ask the user two questions before you start:
+
+1. **Where do this project's issues live: GitHub issues or Linear?** For
+   Linear, also ask for the team key (the prefix of its issue ids, `ENG` in
+   `ENG-123`). Code and pull requests stay on GitHub either way.
+2. **Commit the factory to the project, or keep it on this machine only?**
+   Shared repos often shouldn't carry it. The answer changes steps 2 and 4
+   (see "Local-only install").
 
 ## 0. Check the project
 
@@ -27,6 +32,11 @@ Stop and tell the user if any of these fail:
 - Its default branch (`gh repo view --json defaultBranchRef`) exists on
   `origin`.
 - `claude --version` is 2.1.257 or later (the intake agent runs on Fable).
+- For Linear: `LINEAR_API_KEY` is set in the shell that runs Claude Code. If
+  not, ask the user to create a personal API key in Linear (Settings → Security
+  & access → Personal API keys) and add `export LINEAR_API_KEY=...` to their
+  shell profile themselves. Never write the key into the project, a config
+  file or a commit, and never ask them to paste it to you.
 - `python3 --version` is 3.10 or later. The scripts use only the standard
   library.
 - `agent-browser --version` works. The builder and the UX and UI reviewers use
@@ -54,6 +64,7 @@ factory/checks.sh
 factory/bin/job
 factory/bin/gate
 factory/bin/route
+factory/bin/tracker.py
 factory/dashboard.html
 ```
 
@@ -146,12 +157,20 @@ copied in step 1 does: the skill in `.claude/skills/factory/`, the agents in
 `.claude/agents/` and the rest of `factory/` are part of the project and get
 committed, so ignore only these two paths, never `.claude/` or `factory/`.
 
-**Labels.** Create them on GitHub:
+**Tracker.** In `factory/config.json`, set `tracker` to `github` or `linear`.
+For Linear, set `linear.team` to the team key; leave `linear.api_key_env` as
+`LINEAR_API_KEY` unless the user keeps the key under another name.
+
+With Linear, the factory comments on the Linear issue, moves its labels, and
+moves it to the team's first Done state when the PR merges. The PR body says
+`Closes ENG-123`, so if the user has Linear's GitHub integration, the PR also
+shows on the issue. The integration is optional.
+
+**Labels.** Ask the user first: this changes their GitHub repo or Linear team.
+Then create them in the tracker:
 
 ```bash
-gh label create factory --color 5319E7 --description "Build this with the software factory"
-gh label create factory:needs-info --color FBCA04 --description "The factory asked the author a question"
-gh label create factory:needs-human --color D93F0B --description "The factory needs a human decision on the PR"
+factory/bin/job setup-labels
 ```
 
 ## Local-only install

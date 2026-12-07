@@ -3,6 +3,11 @@
   "max_rounds": 3,
   "base_branch": "main",
   "merge_method": "merge",
+  "tracker": "github",
+  "linear": {
+    "team": null,
+    "api_key_env": "LINEAR_API_KEY"
+  },
   "labels": {
     "queue": "factory",
     "needs_info": "factory:needs-info",
