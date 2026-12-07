@@ -567,6 +567,8 @@ def cmd_create(key):
         die(f"issue {issue['ref']} is closed")
     if LABELS["queue"] not in issue["labels"]:
         die(f"issue {issue['ref']} isn't labeled {LABELS['queue']}")
+    if not issue.get("in_scope", True):
+        die(f"issue {issue['ref']} belongs to another {TRACKER.name} team or project than this repo's")
     JOBS.mkdir(parents=True, exist_ok=True)
     numbers = [int(p.name.split("-")[0]) for p in JOBS.iterdir() if p.name[:3].isdigit()]
     job_id = f"{max(numbers, default=0) + 1:03d}-{slugify(issue['title'])}"

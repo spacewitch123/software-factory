@@ -12,7 +12,9 @@ Every tracker returns issues in one shape:
      "comments": [{"author": {"id", "name"} | None, "body", "created"}]}
 
 Linear needs LINEAR_API_KEY (a personal API key) in the environment and
-`linear.team` (the team key, e.g. ENG) in config.json.
+`linear.team` (the team key, e.g. ENG) in config.json. When the team holds
+several products, set `linear.project` to this repo's Linear project name, so
+the factory only takes that project's issues.
 """
 
 import json
@@ -127,6 +129,7 @@ ISSUE_FIELDS = """
   id identifier title description url
   state { type }
   team { id key }
+  project { name }
   creator { id displayName name }
   labels { nodes { id name } }
   comments(first: 250) { nodes { body createdAt user { id displayName name } } }
@@ -143,6 +146,8 @@ class Linear:
         if not self.team:
             raise TrackerError('config.json needs "linear": {"team": "<team key, e.g. ENG>"}')
         self.key_env = (config.get("linear") or {}).get("api_key_env", "LINEAR_API_KEY")
+        self.project = (config.get("linear") or {}).get("project")
+        self._project_id = None
         self._operator = None
         self._team = None
         self._label_ids = {}
@@ -220,6 +225,8 @@ class Linear:
             "comments": [{"author": person(c["user"]), "body": c["body"], "created": c["createdAt"]}
                          for c in comments],
             "_id": i["id"],
+            "in_scope": i["team"]["key"] == self.team and
+                        (not self.project or (i["project"] or {}).get("name") == self.project),
         }
 
     def list_queue(self):
@@ -228,9 +235,11 @@ class Linear:
             team: { key: { eq: $team } },
             labels: { some: { name: { eq: $label } } },
             state: { type: { nin: ["completed", "canceled"] } }
-          }) { nodes { identifier title number } }
+          }) { nodes { identifier title number project { name } } }
         }""", team=self.team, label=self.labels["queue"])
-        nodes = sorted(data["issues"]["nodes"], key=lambda i: i["number"])
+        nodes = [i for i in data["issues"]["nodes"]
+                 if not self.project or (i["project"] or {}).get("name") == self.project]
+        nodes.sort(key=lambda i: i["number"])
         return [{"key": i["identifier"], "title": i["title"]} for i in nodes]
 
     def _label_id(self, name, create=False):
@@ -281,12 +290,24 @@ class Linear:
         self._api("mutation($id: String!, $s: String!) { issueUpdate(id: $id, input: { stateId: $s }) { success } }",
                   id=issue["id"], s=done["id"])
 
+    def project_id(self):
+        if self._project_id is None and self.project:
+            data = self._api("""query($name: String!) {
+              projects(first: 10, filter: { name: { eq: $name } }) { nodes { id name teams { nodes { key } } } }
+            }""", name=self.project)
+            ours = [p for p in data["projects"]["nodes"] if self.team in {t["key"] for t in p["teams"]["nodes"]}]
+            if not ours:
+                raise TrackerError(f"no Linear project {self.project!r} in team {self.team}")
+            self._project_id = ours[0]["id"]
+        return self._project_id
+
     def create(self, title, body):
-        data = self._api("""mutation($team: String!, $title: String!, $body: String!, $labels: [String!]) {
-          issueCreate(input: { teamId: $team, title: $title, description: $body, labelIds: $labels }) {
+        data = self._api("""mutation($team: String!, $title: String!, $body: String!, $labels: [String!], $project: String) {
+          issueCreate(input: { teamId: $team, title: $title, description: $body, labelIds: $labels, projectId: $project }) {
             issue { identifier }
           }
-        }""", team=self.team_info()["id"], title=title, body=body, labels=[self._label_id(self.labels["queue"])])
+        }""", team=self.team_info()["id"], title=title, body=body,
+            labels=[self._label_id(self.labels["queue"])], project=self.project_id())
         return data["issueCreate"]["issue"]["identifier"]
 
     def setup_labels(self):

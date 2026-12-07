@@ -7,6 +7,7 @@
   "tracker": "github",
   "linear": {
     "team": null,
+    "project": null,
     "api_key_env": "LINEAR_API_KEY"
   },
   "labels": {

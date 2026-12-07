@@ -18,7 +18,7 @@ Ask the user two questions before you start:
 
 1. **Where do this project's issues live: GitHub issues or Linear?** For
    Linear, also ask for the team key (the prefix of its issue ids, `ENG` in
-   `ENG-123`). Code and pull requests stay on GitHub either way.
+   `ENG-123`) and, if the team covers several products, the project. Code and pull requests stay on GitHub either way.
 2. **Commit the factory to the project, or keep it on this machine only?**
    Shared repos often shouldn't carry it. The answer changes steps 2 and 4
    (see "Local-only install").
@@ -158,8 +158,11 @@ copied in step 1 does: the skill in `.claude/skills/factory/`, the agents in
 committed, so ignore only these two paths, never `.claude/` or `factory/`.
 
 **Tracker.** In `factory/config.json`, set `tracker` to `github` or `linear`.
-For Linear, set `linear.team` to the team key; leave `linear.api_key_env` as
-`LINEAR_API_KEY` unless the user keeps the key under another name.
+For Linear, set `linear.team` to the team key. If that team holds more than
+this product (check its projects with the user), set `linear.project` to this
+repo's project name, or the factory will take other products' issues. Leave
+`linear.api_key_env` as `LINEAR_API_KEY` unless the user keeps the key under
+another name.
 
 With Linear, the factory comments on the Linear issue, moves its labels, and
 moves it to the team's first Done state when the PR merges. The PR body says
