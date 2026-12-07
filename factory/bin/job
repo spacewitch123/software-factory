@@ -521,7 +521,14 @@ def advance(job, stage):
         label("issue", job["issue"], remove=[LABELS["needs_human"]])
 
     if stage == "needs-human":
-        body = f"### Factory: needs a human\n\n{(d / 'decision.md').read_text().split(chr(10), 1)[1].strip()}"
+        decision_text = (d / "decision.md").read_text()
+        rest = decision_text.split(chr(10), 1)[1].strip()
+        if old == "merging" and first_line(d / "decision.md") == "APPROVE":
+            body = (f"### Factory: approved, ready for you to merge\n\n"
+                    f"Automatic merging is off, so a person merges. The branch is synced with "
+                    f"`{BASE}` and passed the checks again.\n\n{rest}")
+        else:
+            body = f"### Factory: needs a human\n\n{rest}"
         if job["pr"]:
             if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
                 gh("pr", "ready", str(job["pr"]))
@@ -653,6 +660,12 @@ def cmd_merge(job):
                     f"See round-{job['round']}/merge-checks.md.\n\n{gate.stdout.strip()}")
     try:
         git(job, "push", "origin", job["branch"])
+        if not CONFIG.get("auto_merge", False):
+            # A person merges: hand over the synced, gated PR. advance() marks
+            # it ready, posts the approval on it and labels the issue.
+            save(advance(sync(job), "needs-human"))
+            print(f"{job['id']}: approved; PR #{job['pr']} waits for a person to merge it (auto_merge is off)")
+            return
         if gh_json("pr", "view", str(job["pr"]), "--json", "isDraft")["isDraft"]:
             gh("pr", "ready", str(job["pr"]))
         gh("pr", "merge", str(job["pr"]), f"--{CONFIG['merge_method']}")

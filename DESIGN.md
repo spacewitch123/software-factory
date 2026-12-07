@@ -71,7 +71,7 @@ them up in `config.json`:
 
 | | code review | ux | ui | security |
 |---|---|---|---|---|
-| low | Haiku | | | |
+| low | Sonnet | | | |
 | medium | Sonnet | | | |
 | high | Sonnet | | | |
 | + `ui` surface | | Sonnet | Haiku | |
@@ -79,7 +79,7 @@ them up in `config.json`:
 
 The builder always runs on Opus.
 
-A low-risk change with no UI runs one Haiku reviewer. Routing is visible in
+A low-risk change with no UI runs one Sonnet reviewer. Routing is visible in
 one file and changes without touching a prompt.
 
 **Scripts decide whether it works.** The gate runs `checks.sh` before any
@@ -102,8 +102,11 @@ protection, required checks and the PR history all apply, and your main
 checkout is never touched. Before merging, the branch is synced with `main` and
 gated again, because another job may have merged since it was tested.
 
-**You approve by merging.** The approver merges what it would merge itself and
-escalates the rest with a specific question. An escalated PR is ready for
+**You approve by merging.** With `auto_merge` off (the default), every PR waits
+for a person: an approved one arrives synced with `main`, checked again and
+marked ready, with the approver's reasons on it. With `auto_merge` on, the
+approver merges what it would merge itself. Either way it escalates the rest
+with a specific question. An escalated PR is ready for
 review and its issue is labeled `factory:needs-human`. Merge it to approve, or
 tell the factory what to change with `/factory <anything>`: your words go to
 the builder as `feedback-<k>.md` and the job runs another round. To drop a

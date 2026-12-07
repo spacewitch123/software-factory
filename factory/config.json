@@ -1,8 +1,9 @@
 {
-  "concurrency": 3,
+  "concurrency": 1,
   "max_rounds": 3,
   "base_branch": "main",
   "merge_method": "merge",
+  "auto_merge": false,
   "tracker": "github",
   "linear": {
     "team": null,
@@ -15,7 +16,7 @@
   },
   "routing": {
     "low": {
-      "code": "haiku"
+      "code": "sonnet"
     },
     "medium": {
       "code": "sonnet"

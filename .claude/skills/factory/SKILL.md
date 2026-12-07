@@ -32,7 +32,7 @@ spec-writer (opus) → spec.md
 builder (opus)     → commits; the first push opens a draft PR "Closes <issue>"
 gate (script)      → checks.sh; FAIL → builder gets the log, no reviewers spawned
 reviewers (routed) → parallel, WAIT FOR ALL; CHANGES → builder → gate → reviewers
-approver (opus)    → APPROVE: sync origin/<base>, gate, gh pr merge
+approver (opus)    → APPROVE: sync origin/<base>, gate, then a person merges (or gh pr merge with auto_merge)
                      ESCALATE: PR ready, decision as PR comment, label factory:needs-human
 ```
 
@@ -146,8 +146,11 @@ finished:
 **approve.** When the approver returns, read `decision.md`'s first line:
 
 - `APPROVE`: `factory/bin/job merge <id>`. It syncs the branch with the base,
-  runs the gate again, pushes, and merges the PR, ending in `merged`. If any
-  of that fails it moves the job to `needs-human` and says why.
+  runs the gate again and pushes. With `auto_merge` off (the default) it then
+  marks the PR ready, posts the approval on it and moves the job to
+  `needs-human` for a person to merge; with it on, it merges, ending in
+  `merged`. If any of that fails it moves the job to `needs-human` and says
+  why. Never merge a PR any other way.
 - `ESCALATE`: `factory/bin/job advance <id> needs-human`. It marks the PR ready,
   posts the decision on it and labels the issue `factory:needs-human`.
 

@@ -3,8 +3,8 @@
 A software factory that works through your GitHub or Linear issues. Label an
 issue `factory`, run `/factory run`, and agents decide whether it's worth building,
 write a spec, build it, test it with your own checks, review it, and open a
-pull request that closes the issue. The approver merges what it's sure of and
-hands you the rest.
+pull request that closes the issue. You merge it: automatic merging is off
+until you've checked enough of its PRs to trust it.
 
 This is a modified copy of the **Software Factory for Claude Code (v2)** by
 [ZazenCodes](https://zazencodes.com/), from
@@ -48,9 +48,10 @@ builder (opus) → commits, pushes, opens a draft PR "Closes #n"
         ▼            ▲
 gate (script) ─FAIL──┤  factory/checks.sh; no reviewer runs on a failing build
         ▼ PASS       │
-reviewers ─CHANGES───┘  code (haiku | sonnet), + ux & ui on UI changes, + security
+reviewers ─CHANGES───┘  code (sonnet), + ux & ui on UI changes, + security
         ▼ all PASS
-approver (opus) ── APPROVE  → sync with main, gate again, gh pr merge
+approver (opus) ── APPROVE  → sync with main, gate again, PR ready for you to merge
+                │             (or gh pr merge, once you turn on auto_merge)
                 └─ ESCALATE → PR ready for you, issue labeled factory:needs-human
 ```
 
@@ -133,8 +134,10 @@ They come from a test run on a small private calculator repo, with
 
 ## Cost and safety
 
-- It opens and merges real PRs and runs on your Claude plan. Start with
-  `concurrency: 1` and read every PR until you trust it.
+- It opens real PRs and runs on your Claude plan. It starts with
+  `auto_merge: false` (a person merges every PR) and `concurrency: 1` (one job
+  at a time; the Opus builder uses most of a job's usage). Turn either up in
+  `factory/config.json` only once you trust what it produces.
 - Pages are checked with [`agent-browser`](https://github.com/vercel-labs/agent-browser);
   the installer checks for it.
 - Intake runs on Fable once per issue. Depending on your plan, Fable can bill
@@ -156,6 +159,9 @@ that date:
   issue to Done when the PR merges. Code and PRs stay on GitHub. New
   `job file`, `job comment` and `job setup-labels` commands replace the direct
   `gh issue` and `gh label` calls.
+- **Safer defaults.** `auto_merge` is off: an approved PR is synced, checked
+  again and handed to you to merge. `concurrency` is 1. The low-risk code
+  review runs on Sonnet instead of Haiku.
 - **Local-only install.** `INSTALL.md` asks whether to commit the factory or
   keep it on this machine, and for the latter hides it with `.git/info/exclude`
   without touching the project's tracked files.
