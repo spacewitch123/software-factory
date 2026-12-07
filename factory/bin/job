@@ -285,9 +285,16 @@ def label(kind, number, add=(), remove=()):
 # ---- Cost from Claude Code transcripts -------------------------------------
 
 
-def transcripts_dir():
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
-    return config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(REPO))
+def transcripts():
+    """Subagent transcripts of sessions started in the repo or a folder inside it.
+
+    Claude Code files a session under the folder it was started in, so a
+    session started in <repo>/apps/mobile is not in the repo root's project.
+    """
+    projects = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude")) / "projects"
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(REPO))
+    for pattern in (slug, slug + "-*"):
+        yield from projects.glob(pattern + "/*/subagents/agent-*.jsonl")
 
 
 def prompt_text(line):
@@ -327,7 +334,7 @@ def cost_usd(job):
     needle = f"Job folder: {job_dir(job['id'])}/"
     prices = CONFIG["prices_usd_per_mtok"]
     total = 0.0
-    for path in transcripts_dir().glob("*/subagents/agent-*.jsonl"):
+    for path in transcripts():
         # Agents still running append to their transcripts while this reads
         # them, so a line can be half-written: skip what doesn't parse.
         usage_by_message = {}

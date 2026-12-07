@@ -149,9 +149,9 @@ class FactoryCase(unittest.TestCase):
         self.job("advance", job_id, "approve")
         (self.dir(job_id) / "decision.md").write_text("APPROVE\n\n## Summary\nLooks right.\n")
 
-    def spend(self, job_id, model="claude-opus-5-5", output_tokens=2_000_000):
+    def spend(self, job_id, model="claude-opus-5-5", output_tokens=2_000_000, started_in=""):
         """A subagent transcript for the job, ending in a half-written line."""
-        project = re.sub(r"[^A-Za-z0-9]", "-", str(self.repo))
+        project = re.sub(r"[^A-Za-z0-9]", "-", str(self.repo / started_in))
         folder = self.tmp / "claude" / "projects" / project / "session" / "subagents"
         folder.mkdir(parents=True, exist_ok=True)
         lines = [
@@ -366,6 +366,12 @@ class Cost(FactoryCase):
     def test_cost_reads_transcripts_and_survives_a_half_written_line(self):
         job_id = self.create()
         self.spend(job_id, output_tokens=1_000_000)
+        self.job("sync", job_id)
+        self.assertEqual(self.read(job_id)["cost_usd"], 20.0)
+
+    def test_cost_counts_a_session_started_in_a_subfolder(self):
+        job_id = self.create()
+        self.spend(job_id, output_tokens=1_000_000, started_in="apps/mobile")
         self.job("sync", job_id)
         self.assertEqual(self.read(job_id)["cost_usd"], 20.0)
 
