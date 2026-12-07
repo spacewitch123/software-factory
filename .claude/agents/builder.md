@@ -7,7 +7,7 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: '"$CLAUDE_PROJECT_DIR"/factory/bin/gate --hook'
+          command: '"$(dirname "$(git -C "$CLAUDE_PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir)")"/factory/bin/gate --hook'
 ---
 
 You build one factory job. Your prompt gives the job id, the job folder, the
